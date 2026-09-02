@@ -5,10 +5,14 @@
 
 # ---- toolchain selection ----
 
+# Define ApolloCrossDev Compiler
+PWD = $(shell pwd)
+PREFIX 	= $(HOME)/ApolloCrossDev/Compilers/GCC-6.50-Dev
+
 # Amiga cross-compiler.
 # Override with CC=ppc-amigaos-gcc for an AmigaOS 4 PPC build.
 ifeq ($(origin CC),default)
-CC      = m68k-amigaos-gcc
+CC      = $(PREFIX)/bin/m68k-amigaos-gcc
 endif
 
 # AROS cross-compiler (override: make CC=m68k-aros-gcc AROS=1)
@@ -19,10 +23,10 @@ AROS ?= 0
 # matching ppc-amigaos-ar/strip/size tools.
 AMIGA_CC_TARGET   := $(shell $(CC) -dumpmachine 2>/dev/null)
 AMIGA_TOOL_PREFIX ?= $(patsubst %-gcc,%,$(notdir $(CC)))
-AMIGA_AR          ?= $(AMIGA_TOOL_PREFIX)-ar
-AMIGA_SIZE        ?= $(AMIGA_TOOL_PREFIX)-size
-AMIGA_OBJCOPY     ?= $(AMIGA_TOOL_PREFIX)-objcopy
-STRIP             ?= $(AMIGA_TOOL_PREFIX)-strip
+AMIGA_AR          ?= $(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-ar
+AMIGA_SIZE        ?= $(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-size
+AMIGA_OBJCOPY     ?= $(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-objcopy
+STRIP             ?= $(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-strip
 
 ifneq ($(filter ppc-amigaos,$(AMIGA_CC_TARGET)),)
 AMIGA_TARGET ?= os4
@@ -448,7 +452,7 @@ rom:
 		AMIGA_BUILD=$(ROM_BUILD) \
 		AMIGA_OPT=-Os \
 		LTO="$(ROM_LTO)" \
-		AMIGA_AR=$(AMIGA_TOOL_PREFIX)-gcc-ar \
+		AMIGA_AR=$(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-gcc-ar \
 		CPPFLAGS="$(CPPFLAGS) -DODFS_PROFILE_ROM" \
 		AMIGA_SIZE_LIMIT=$(ROM_SIZE_LIMIT) \
 		SIZE_LIMIT_NAME=ROM_SIZE_LIMIT \
@@ -466,7 +470,7 @@ rom-test:
 		AMIGA_BUILD=$(ROM_TEST_BUILD) \
 		AMIGA_OPT=-Os \
 		LTO="$(ROM_LTO)" \
-		AMIGA_AR=$(AMIGA_TOOL_PREFIX)-gcc-ar \
+		AMIGA_AR=$(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-gcc-ar \
 		CPPFLAGS="$(CPPFLAGS) -DODFS_PROFILE_ROM" \
 		ENFORCE_SIZE_LIMITS=0 \
 		SERIAL_DEBUG=1 \
