@@ -19,6 +19,7 @@
 
 #include "amiga_target_compat.h"
 #include "aros_compat.h"
+#include "sys_compat.h"
 #include "odfs/api.h"
 
 typedef struct odfs_volume odfs_volume_t;
@@ -31,6 +32,9 @@ struct FileSystemVectorPort;
 #endif
 
 struct odfs_changeint_data {
+    /* must stay first: odfs_amiga_init_interrupt() stores the callback
+     * here so no static is needed to reach it (see sys_compat.h) */
+    odfs_amiga_interrupt_hdr_t hdr;
     struct Task       *task;
     ULONG              sigmask;
 };
@@ -90,6 +94,7 @@ typedef struct handler_global {
     /* libraries */
     struct ExecBase     *sysbase;
     struct DosLibrary   *dosbase;
+    struct Library      *utilbase;
 
     /* device I/O */
     struct MsgPort      *devport;       /* device I/O port */
@@ -432,8 +437,10 @@ LONG odfs_handler_next_dir_entry(handler_global_t *g,
                                  ULONG *key_out);
 LONG odfs_handler_inhibit(handler_global_t *g, LONG state);
 
-/* handler entry point (called from startup.S) */
-void handler_main(void);
+/* handler entry point (called from startup.S).
+ * externally_visible keeps the ROM profile's -fwhole-program LTO from
+ * internalizing it: only assembly refers to it, which LTO cannot see. */
+void handler_main(void) __attribute__((externally_visible));
 void handler_main_startup(struct Message *startup_msg);
 
 #endif /* ODFS_HANDLER_H */

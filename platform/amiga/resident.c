@@ -14,6 +14,8 @@
  *
  */
 
+#include "amiga_target_compat.h"
+
 #include <proto/exec.h>
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -54,9 +56,15 @@ static const struct Resident __attribute__((used,no_reorder)) romtag = {
 };
 
 static int rt_init(BPTR seglist asm("a0"), struct ExecBase *SysBase asm("a6")) {
-    struct FileSysResource *fsr = OpenResource((STRPTR)FSRNAME);
+    struct FileSysResource *fsr;
     struct FileSysEntry *fse = NULL;
     BOOL found = FALSE;
+
+    /* Exec calls here go through AbsExecBase (see amiga_target_compat.h),
+     * so the a6 base the OS passes in is unused. */
+    (void)SysBase;
+
+    fsr = OpenResource((STRPTR)FSRNAME);
 
     if (fsr) {
         /* Check if there's already a CDFS in FileSystem.resource */

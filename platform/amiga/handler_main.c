@@ -40,6 +40,19 @@
 #include <dos/exall.h>
 
 #include <proto/exec.h>
+
+#if !ODFS_AMIGA_OS4
+/*
+ * There is no global DOSBase: the handler must be linkable into a
+ * Kickstart ROM, which rules out writable static data, so each process
+ * keeps its own base in handler_global. Point the NDK's dos.library
+ * inline macros at it — which means every dos.library call in this file
+ * needs `g` in scope. The compiler enforces that.
+ */
+#undef DOS_BASE_NAME
+#define DOS_BASE_NAME (g->dosbase)
+#endif
+
 #include <proto/dos.h>
 
 #include <string.h>
@@ -99,7 +112,7 @@ static void unmount_volume(handler_global_t *g);
 static void free_volume(odfs_volume_t *volume);
 static void destroy_device_node(struct DeviceNode *devnode);
 static void destroy_volume_node(struct DeviceList *volnode);
-static int detach_volume_node(odfs_volume_t *volume);
+static int detach_volume_node(handler_global_t *g, odfs_volume_t *volume);
 static int publish_volume_node(handler_global_t *g);
 static void schedule_volume_publish_retry(handler_global_t *g);
 static void cancel_volume_publish_retry(handler_global_t *g);
@@ -1245,7 +1258,7 @@ static const odfs_media_ops_t amiga_media_ops = {
 static inline void raw_putchar(char c)
 {
     register char _d0 __asm("d0") = c;
-    register struct ExecBase *_a6 __asm("a6") = SysBase;
+    register struct ExecBase *_a6 __asm("a6") = EXEC_BASE_NAME;
     __asm volatile (
         "jsr -516(%%a6)"
         : "+r" (_d0)
@@ -1601,7 +1614,7 @@ static int destroy_stale_volume(handler_global_t *g, odfs_volume_t *volume)
         return 1;
 
     if (volume->volnode) {
-        if (!detach_volume_node(volume))
+        if (!detach_volume_node(g, volume))
             return 0;
         destroy_volume_node(volume->volnode);
     }
@@ -4055,6 +4068,7 @@ typedef struct exall_ctx {
 static odfs_err_t exall_cb(const odfs_node_t *entry, void *ctx)
 {
     exall_ctx_t *ec = ctx;
+    handler_global_t *g = ec->g;      /* DOS_BASE_NAME */
     ULONG key = amiga_node_key(entry);
     struct ExAllData *slot;
     struct ExAllData *cursor_before;
@@ -4081,8 +4095,8 @@ static odfs_err_t exall_cb(const odfs_node_t *entry, void *ctx)
     }
 
     if (ec->control->eac_MatchFunc &&
-        !odfs_amiga_call_hook_pkt(ec->control->eac_MatchFunc, slot,
-                                  &ec->data)) {
+        !odfs_amiga_call_hook_pkt(g->utilbase, ec->control->eac_MatchFunc,
+                                  slot, &ec->data)) {
         ec->cursor = cursor_before;
         ec->remaining = remaining_before;
         return ODFS_OK;
@@ -4963,7 +4977,7 @@ static void destroy_volume_publish_timer(handler_global_t *g)
     g->publish_timer_open = 0;
 }
 
-static int detach_volume_node(odfs_volume_t *volume)
+static int detach_volume_node(handler_global_t *g, odfs_volume_t *volume)
 {
     struct DeviceList *volnode;
     int removed;
@@ -5126,7 +5140,8 @@ static int toc_has_data_track(const odfs_toc_t *toc)
     return 0;
 }
 
-static int load_cdda_disk_icon_path(cdda_context_t *ctx, const char *path)
+static int load_cdda_disk_icon_path(handler_global_t *g, cdda_context_t *ctx,
+                                    const char *path)
 {
     BPTR fh;
     LONG size;
@@ -5184,8 +5199,8 @@ static void load_cdda_disk_icon(handler_global_t *g)
     if (!ctx || ctx->is_mixed_mode)
         return;
 
-    if (load_cdda_disk_icon_path(ctx, "ENV:Sys/def_cdda.info") ||
-        load_cdda_disk_icon_path(ctx, "ENVARC:Sys/def_cdda.info")) {
+    if (load_cdda_disk_icon_path(g, ctx, "ENV:Sys/def_cdda.info") ||
+        load_cdda_disk_icon_path(g, ctx, "ENVARC:Sys/def_cdda.info")) {
         ODFS_INFO(&g->log, ODFS_SUB_MOUNT,
                   "using def_cdda.info as audio CD Disk.info");
     }
@@ -5723,7 +5738,7 @@ void handler_main_startup(struct Message *startup_msg)
               "ODFileSystem " ODFS_GIT_VERSION
               " (" ODFS_AMIGA_DATE ") starting...");
 
-    if (!odfs_amiga_open_libraries()) {
+    if (!odfs_amiga_open_libraries(&g->dosbase, &g->utilbase)) {
         ODFS_ERROR(&g->log, ODFS_SUB_CORE,
                    "open dos.library failed");
         pkt->dp_Res1 = DOSFALSE;
@@ -5732,7 +5747,6 @@ void handler_main_startup(struct Message *startup_msg)
         odfs_amiga_free_mem(g, sizeof(*g));
         return;
     }
-    g->dosbase = odfs_amiga_dosbase();
 
     /*
      * Validate the FileSysStartupMsg before trusting any of its fields.
@@ -6108,7 +6122,7 @@ shutdown:
     deactivate_vector_port(g);
 #endif
 
-    odfs_amiga_close_libraries();
+    odfs_amiga_close_libraries(g->dosbase, g->utilbase);
     odfs_amiga_free_mem(g, sizeof(*g));
 }
 

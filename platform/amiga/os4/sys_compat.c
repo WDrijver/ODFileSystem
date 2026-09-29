@@ -35,8 +35,6 @@ static struct UtilityIFace *utility_iface;
  */
 static LONG lib_users;
 
-static odfs_amiga_interrupt_fn interrupt_code;
-
 /*
  * V50+ interrupt entry. Soft interrupts fired through Cause() receive
  * (0, SysBase, is_Data); interrupt servers receive (context, SysBase,
@@ -46,11 +44,13 @@ static void odfs_amiga_interrupt_entry(int32 unused,
                                        struct ExecBase *sysbase,
                                        APTR data)
 {
+    odfs_amiga_interrupt_hdr_t *hdr = data;
+
     (void)unused;
     (void)sysbase;
 
-    if (interrupt_code)
-        interrupt_code(data);
+    if (hdr && hdr->code)
+        hdr->code(data);
 }
 
 void odfs_amiga_init_sysbase(void)
@@ -68,11 +68,6 @@ void odfs_amiga_init_sysbase(void)
 struct ExecBase *odfs_amiga_sysbase(void)
 {
     return SysBase;
-}
-
-struct DosLibrary *odfs_amiga_dosbase(void)
-{
-    return DOSBase;
 }
 
 static int open_libraries_first(void)
@@ -106,7 +101,14 @@ static int open_libraries_first(void)
     return 1;
 }
 
-int odfs_amiga_open_libraries(void)
+/*
+ * OS4 reaches dos and utility through the global interface pointers
+ * (IDOS is established by _start), so unlike the m68k build the bases
+ * stay module-global and are reference counted. The bases are still
+ * handed back so both platforms share one call sequence.
+ */
+int odfs_amiga_open_libraries(struct DosLibrary **dosbase_out,
+                              struct Library **utilbase_out)
 {
     int ok = 1;
 
@@ -119,11 +121,20 @@ int odfs_amiga_open_libraries(void)
         lib_users++;
     Permit();
 
+    if (ok) {
+        *dosbase_out = DOSBase;
+        *utilbase_out = (struct Library *)UtilityBase;
+    }
+
     return ok;
 }
 
-void odfs_amiga_close_libraries(void)
+void odfs_amiga_close_libraries(struct DosLibrary *dosbase,
+                                struct Library *utilbase)
 {
+    (void)dosbase;
+    (void)utilbase;
+
     Forbid();
     if (lib_users > 0 && --lib_users == 0) {
         if (utility_iface) {
@@ -246,7 +257,7 @@ void odfs_amiga_init_interrupt(struct Interrupt *intr,
                                APTR data,
                                odfs_amiga_interrupt_fn code)
 {
-    interrupt_code = code;
+    ((odfs_amiga_interrupt_hdr_t *)data)->code = code;
     intr->is_Node.ln_Type = NT_INTERRUPT;
     intr->is_Node.ln_Pri = 0;
     intr->is_Node.ln_Name = (char *)name;
@@ -254,8 +265,11 @@ void odfs_amiga_init_interrupt(struct Interrupt *intr,
     intr->is_Code = (void (*)(void))(APTR)odfs_amiga_interrupt_entry;
 }
 
-ULONG odfs_amiga_call_hook_pkt(struct Hook *hook, APTR object, APTR message)
+ULONG odfs_amiga_call_hook_pkt(struct Library *utilbase, struct Hook *hook,
+                               APTR object, APTR message)
 {
+    (void)utilbase;
+
     if (!utility_iface)
         return 1;
 

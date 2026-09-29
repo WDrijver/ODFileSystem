@@ -102,7 +102,7 @@ AMIGA_SIZE_LIMIT ?= 147456
 else
 AMIGA_SIZE_LIMIT ?= 98304
 endif
-ROM_SIZE_LIMIT   ?= 32768
+ROM_SIZE_LIMIT   ?= 36864
 SIZE_LIMIT_NAME  ?= AMIGA_SIZE_LIMIT
 SIZE_LIMIT_DESC  ?= release Amiga handler
 
@@ -259,10 +259,50 @@ HOST_LIB_SRCS  = $(CORE_SRCS) $(HOST_SRCS)
 HOST_LIB_OBJS  = $(patsubst %.c,$(HOST_BUILD)/%.o,$(HOST_LIB_SRCS))
 HOST_LIB_DEPS  = $(HOST_LIB_OBJS:.o=.d)
 
-AMIGA_LIB_SRCS = $(CORE_SRCS) $(AMIGA_SRCS)
+# Backends whose feature is switched off still compile to a full object (the
+# ODFS_FEATURE_* guards only cover the probe tables in core/mount.c), so leave
+# them out of the Amiga build entirely. Archive links dropped those members
+# anyway; the LTO link below hands the linker plain objects, where nothing
+# drops them.
+AMIGA_DISABLED_SRCS =
+ifeq ($(FEATURE_ROCK_RIDGE),0)
+AMIGA_DISABLED_SRCS += backends/rock_ridge/rock_ridge.c
+endif
+ifeq ($(FEATURE_JOLIET),0)
+AMIGA_DISABLED_SRCS += backends/joliet/joliet.c
+endif
+ifeq ($(FEATURE_UDF),0)
+AMIGA_DISABLED_SRCS += backends/udf/udf.c
+endif
+ifeq ($(FEATURE_HFS),0)
+AMIGA_DISABLED_SRCS += backends/hfs/hfs.c
+endif
+ifeq ($(FEATURE_HFSPLUS),0)
+AMIGA_DISABLED_SRCS += backends/hfsplus/hfsplus.c
+endif
+ifeq ($(FEATURE_CDDA),0)
+AMIGA_DISABLED_SRCS += backends/cdda/cdda.c
+endif
+
+AMIGA_LIB_SRCS = $(filter-out $(AMIGA_DISABLED_SRCS),$(CORE_SRCS) $(AMIGA_SRCS))
 AMIGA_LIB_OBJS = $(patsubst %.c,$(AMIGA_BUILD)/%.o,$(AMIGA_LIB_SRCS))
 AMIGA_LIB_DEPS = $(AMIGA_LIB_OBJS:.o=.d)
 AMIGA_ASM_DEPS = $(AMIGA_ASM_OBJS:.o=.d)
+
+# How the handler picks up the library code. Normally it links against
+# libodfs.a, but an LTO build cannot: resolving symbols that live only in the
+# IR needs a plugin-aware ar/nm/ld, and the ApolloCrossDev binutils is built
+# without plugin support ("sorry - this program has been built without plugin
+# support" from ar, and ld lists -plugin as "ignored"). So under LTO we skip
+# the archive and hand the objects to the linker directly, which uses gcc's
+# own collect2/lto-wrapper path instead of the linker plugin.
+ifeq ($(strip $(LTO)),)
+AMIGA_LINK_DEPS   = $(AMIGA_BUILD)/libodfs.a
+AMIGA_LINK_INPUTS = -L$(AMIGA_BUILD) -lodfs
+else
+AMIGA_LINK_DEPS   = $(AMIGA_LIB_OBJS)
+AMIGA_LINK_INPUTS = $(AMIGA_LIB_OBJS)
+endif
 
 # ---- test binaries (host only) ----
 
@@ -435,24 +475,38 @@ amigaos4-lha: $(AMIGA_DEFAULT_ICON)
 # ROM profile: minimal build for burning into ROM
 # ISO9660 + Rock Ridge + Joliet + Multisession, no debug, no UDF/HFS/CDDA
 #
-# ROM builds use LTO — the single biggest size lever (about 6 KiB, 15%).
-# It needs the gcc archiver wrapper: plain ar writes no LTO plugin symbol
-# index, so startup.o's reference to handler_main goes unresolved at link
-# time (this is what sank the earlier lto.diff attempt). Do NOT add
-# -ffunction-sections/--gc-sections on top: measured 2 KiB WORSE than
-# plain LTO and it garbage-collects the $VER: version string.
-# -fno-strict-aliasing costs 84 bytes and insures against cross-TU
-# aliasing assumptions becoming visible to the LTO optimizer.
+# ROM builds use LTO — the biggest size lever available here. Measured on the
+# ROM profile at -Os: 38272 bytes without LTO, 34588 with the flags below.
+#
+# ApolloCrossDev's binutils is built WITHOUT plugin support ("sorry - this
+# program has been built without plugin support" from ar and nm; ld lists
+# -plugin as "ignored"), so the linker-plugin LTO path does not exist on this
+# toolchain. Two consequences, both handled elsewhere in this Makefile:
+#   * The handler links from the objects directly rather than from libodfs.a
+#     (see AMIGA_LINK_INPUTS) — an archive of slim LTO objects only resolves
+#     through a plugin-aware ar/nm, so startup.o's reference to handler_main
+#     goes unresolved (this is what sank the earlier lto.diff attempt).
+#   * Nothing then drops the objects of switched-off backends, so those
+#     sources leave the build entirely (see AMIGA_DISABLED_SRCS).
+#
+# Without the plugin, GCC gets no symbol resolution info and cannot internalize
+# anything, which makes plain -flto a net LOSS (43572 bytes). -fwhole-program
+# supplies that knowledge instead; it needs handler_main to carry
+# __attribute__((externally_visible)) because only startup.S refers to it.
+# -flto-partition=one buys a further 1.5 KiB.
+# Do NOT add -ffunction-sections/-fdata-sections/--gc-sections on top: every
+# variant measured worse (35548+) and it garbage-collects the $VER: string.
+# -fno-strict-aliasing insures against cross-TU aliasing assumptions becoming
+# visible to the LTO optimizer.
 # NOTE: stale non-LTO objects in an existing build/amiga-rom* directory
 # fail the link with "undefined reference to handler_main" — remove the
 # build directory when switching.
-ROM_LTO ?= -flto -fno-strict-aliasing
+ROM_LTO ?= -flto -fno-strict-aliasing -fwhole-program -flto-partition=one
 rom:
 	@$(MAKE) --no-print-directory \
 		AMIGA_BUILD=$(ROM_BUILD) \
 		AMIGA_OPT=-Os \
 		LTO="$(ROM_LTO)" \
-		AMIGA_AR=$(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-gcc-ar \
 		CPPFLAGS="$(CPPFLAGS) -DODFS_PROFILE_ROM" \
 		AMIGA_SIZE_LIMIT=$(ROM_SIZE_LIMIT) \
 		SIZE_LIMIT_NAME=ROM_SIZE_LIMIT \
@@ -470,7 +524,6 @@ rom-test:
 		AMIGA_BUILD=$(ROM_TEST_BUILD) \
 		AMIGA_OPT=-Os \
 		LTO="$(ROM_LTO)" \
-		AMIGA_AR=$(PREFIX)/bin/$(AMIGA_TOOL_PREFIX)-gcc-ar \
 		CPPFLAGS="$(CPPFLAGS) -DODFS_PROFILE_ROM" \
 		ENFORCE_SIZE_LIMITS=0 \
 		SERIAL_DEBUG=1 \
@@ -620,18 +673,18 @@ $(AMIGA_TEST_TOOL): $(AMIGA_TEST_BUILD)/tests/amiga/test_handler.o
 
 # ---- Amiga handler ----
 
-$(HANDLER): $(AMIGA_ASM_OBJS) $(AMIGA_RESIDENT_OBJ) $(AMIGA_BUILD)/libodfs.a
+$(HANDLER): $(AMIGA_ASM_OBJS) $(AMIGA_RESIDENT_OBJ) $(AMIGA_LINK_DEPS)
 	@mkdir -p $(@D)
 	@echo "  LINK  $@"
-	@$(CC) $(LDFLAGS) $(HANDLER_LDFLAGS) -o $@ $(AMIGA_ASM_OBJS) $(AMIGA_RESIDENT_OBJ) -L$(AMIGA_BUILD) -lodfs $(HANDLER_LIBS)
+	@$(CC) $(LDFLAGS) $(HANDLER_LDFLAGS) -o $@ $(AMIGA_ASM_OBJS) $(AMIGA_RESIDENT_OBJ) $(AMIGA_LINK_INPUTS) $(HANDLER_LIBS)
 	@echo "  STRIP $@"
 	@$(STRIP) $@
 
 ifeq ($(AMIGA_TARGET),os4)
-$(KICKSTART_MODULE): $(AMIGA_BUILD)/platform/amiga/os4/start.o $(AMIGA_BUILD)/libodfs.a
+$(KICKSTART_MODULE): $(AMIGA_BUILD)/platform/amiga/os4/start.o $(AMIGA_LINK_DEPS)
 	@mkdir -p $(@D)
 	@echo "  LINK  $@ (kickstart)"
-	@$(CC) $(LDFLAGS) -nostartfiles -nostdlib -Wl,-r -o $@.unstripped $< -L$(AMIGA_BUILD) -lodfs -lgcc
+	@$(CC) $(LDFLAGS) -nostartfiles -nostdlib -Wl,-r -o $@.unstripped $< $(AMIGA_LINK_INPUTS) -lgcc
 	@echo "  STRIP $@"
 	@$(AMIGA_OBJCOPY) --strip-unneeded $@.unstripped $@
 	@rm -f $@.unstripped

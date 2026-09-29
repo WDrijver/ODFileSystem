@@ -7,12 +7,10 @@
  * process-exit symbols it needs here and rely on libc for the rest.
  */
 
+#include "amiga_target_compat.h"
+
 #include <exec/types.h>
 #include <proto/exec.h>
-
-extern struct ExecBase *SysBase;
-
-int __errno = 0;
 
 void _exit(int status);
 void _exit(int status)

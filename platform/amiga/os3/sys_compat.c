@@ -12,84 +12,62 @@
 
 #include <string.h>
 
-struct ExecBase *SysBase;
-struct DosLibrary *DOSBase;
-struct Library *UtilityBase;
-
-static odfs_amiga_interrupt_fn interrupt_code;
-
 /*
- * Handler instances started from one seglist (FileSysResource or a
- * resident L:ODFileSystem) share this data segment, so the library
- * bases above are shared as well. Reference-count the openers under
- * Forbid() and close only when the last instance exits; otherwise the
- * first shutdown — including a declined second mount of the same
- * device — NULLs the bases out from under every surviving instance.
+ * This module deliberately holds no static state: the handler is built
+ * to be linked into a Kickstart ROM, where a BSS hunk cannot be placed
+ * and static data cannot be written. Everything mutable lives in the
+ * caller's handler_global (allocated per handler process) or, for the
+ * interrupt callback below, in the interrupt's own data block.
  */
-static LONG lib_users;
 
 static LONG odfs_amiga_interrupt_entry(APTR data asm("a1"))
 {
-    return interrupt_code ? interrupt_code(data) : 0;
+    odfs_amiga_interrupt_hdr_t *hdr = data;
+
+    return (hdr && hdr->code) ? hdr->code(data) : 0;
 }
 
 void odfs_amiga_init_sysbase(void)
 {
-    SysBase = *((struct ExecBase **)4L);
+    /* Nothing to cache: EXEC_BASE_NAME reads AbsExecBase directly. */
 }
 
 struct ExecBase *odfs_amiga_sysbase(void)
 {
-    return SysBase;
+    return *((struct ExecBase **)4L);
 }
 
-struct DosLibrary *odfs_amiga_dosbase(void)
+int odfs_amiga_open_libraries(struct DosLibrary **dosbase_out,
+                              struct Library **utilbase_out)
 {
-    return DOSBase;
+    struct DosLibrary *dosbase;
+    struct Library *utilbase;
+
+    /*
+     * V37 (Kickstart 2.04) is the real floor: the ExAll path calls
+     * MatchPatternNoCase() and startup.S may call StackSwap(), both
+     * V37. Requiring V37 here turns a latent crash on the short-lived
+     * 2.00 ROMs into a clean load failure.
+     */
+    dosbase = (struct DosLibrary *)
+        OpenLibrary((CONST_STRPTR)"dos.library", 37);
+    if (!dosbase)
+        return 0;
+
+    utilbase = OpenLibrary((CONST_STRPTR)"utility.library", 36);
+
+    *dosbase_out = dosbase;
+    *utilbase_out = utilbase;
+    return 1;
 }
 
-int odfs_amiga_open_libraries(void)
+void odfs_amiga_close_libraries(struct DosLibrary *dosbase,
+                                struct Library *utilbase)
 {
-    int ok = 1;
-
-    /* dos and utility are ROM-resident on V37+, so OpenLibrary cannot
-     * Wait() here and the Forbid() holds across the opens. */
-    Forbid();
-    if (lib_users == 0) {
-        /*
-         * V37 (Kickstart 2.04) is the real floor: the ExAll path calls
-         * MatchPatternNoCase() and startup.S may call StackSwap(), both
-         * V37. Requiring V37 here turns a latent crash on the
-         * short-lived 2.00 ROMs into a clean load failure.
-         */
-        DOSBase = (struct DosLibrary *)
-            OpenLibrary((CONST_STRPTR)"dos.library", 37);
-        if (DOSBase)
-            UtilityBase = OpenLibrary((CONST_STRPTR)"utility.library", 36);
-        else
-            ok = 0;
-    }
-    if (ok)
-        lib_users++;
-    Permit();
-
-    return ok;
-}
-
-void odfs_amiga_close_libraries(void)
-{
-    Forbid();
-    if (lib_users > 0 && --lib_users == 0) {
-        if (UtilityBase) {
-            CloseLibrary(UtilityBase);
-            UtilityBase = NULL;
-        }
-        if (DOSBase) {
-            CloseLibrary((struct Library *)DOSBase);
-            DOSBase = NULL;
-        }
-    }
-    Permit();
+    if (utilbase)
+        CloseLibrary(utilbase);
+    if (dosbase)
+        CloseLibrary((struct Library *)dosbase);
 }
 
 void *odfs_amiga_alloc_mem(ULONG size, ULONG flags)
@@ -179,7 +157,7 @@ void odfs_amiga_init_interrupt(struct Interrupt *intr,
                                APTR data,
                                odfs_amiga_interrupt_fn code)
 {
-    interrupt_code = code;
+    ((odfs_amiga_interrupt_hdr_t *)data)->code = code;
     intr->is_Node.ln_Type = NT_INTERRUPT;
     intr->is_Node.ln_Pri = 0;
     intr->is_Node.ln_Name = (char *)name;
@@ -187,9 +165,13 @@ void odfs_amiga_init_interrupt(struct Interrupt *intr,
     intr->is_Code = (void (*)(void))(APTR)odfs_amiga_interrupt_entry;
 }
 
-ULONG odfs_amiga_call_hook_pkt(struct Hook *hook, APTR object, APTR message)
+#undef UTILITY_BASE_NAME
+#define UTILITY_BASE_NAME utilbase
+
+ULONG odfs_amiga_call_hook_pkt(struct Library *utilbase, struct Hook *hook,
+                               APTR object, APTR message)
 {
-    if (!UtilityBase)
+    if (!utilbase)
         return 1;
 
     return CallHookPkt(hook, object, message);
